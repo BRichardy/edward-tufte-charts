@@ -299,76 +299,76 @@ function detectLieFactor(doc: SvgDocument, textBoxes: TextBox[]): LieFactorSumma
     }
   }
 
-  // Case 2: Automatic vertical bar-chart baseline detection using Y-axis ticks
-  const baselineGroups = new Map<number, typeof bars>();
-  for (const b of bars) {
-    if (b.h < 8 || b.w < 6 || b.w > vw * 0.35) continue;
-    const bucket = Math.round(b.bottom / 3) * 3;
-    const arr = baselineGroups.get(bucket) ?? [];
-    arr.push(b);
-    baselineGroups.set(bucket, arr);
-  }
-
-  let bestGroup: typeof bars = [];
-  for (const group of baselineGroups.values()) {
-    if (group.length >= 2 && group.length > bestGroup.length) {
-      bestGroup = group;
+  // Case 2: Infer the baseline from aligned bars and numeric axis ticks.
+  function checkAxis(orientation: "Vertical" | "Horizontal"): LieFactorSummary | null {
+    const horizontal = orientation === "Horizontal";
+    const groups = new Map<number, typeof bars>();
+    let bestGroup: typeof bars = [];
+    for (const b of bars) {
+      const length = horizontal ? b.w : b.h;
+      const thickness = horizontal ? b.h : b.w;
+      if (length < 8 || thickness < 6 || thickness > (horizontal ? vh : vw) * 0.35) continue;
+      const bucket = Math.round((horizontal ? b.x : b.bottom) / 3);
+      const group = groups.get(bucket) ?? [];
+      group.push(b);
+      groups.set(bucket, group);
     }
-  }
+    for (const group of groups.values()) {
+      if (group.length > bestGroup.length) bestGroup = group;
+    }
+    if (bestGroup.length < 2) return null;
 
-  if (bestGroup.length >= 2) {
-    const baseLineY =
-      bestGroup.reduce((s, b) => s + b.bottom, 0) / bestGroup.length;
-    const minBarX = Math.min(...bestGroup.map((b) => b.x));
-
-    // Find numeric tick labels to the left of the bars
-    const yTicks: { y: number; value: number }[] = [];
+    // Measure both axes in the direction of increasing values (right or up).
+    const baseline =
+      bestGroup.reduce((sum, b) => sum + (horizontal ? b.x : -b.bottom), 0) / bestGroup.length;
+    const minX = Math.min(...bestGroup.map((b) => b.x));
+    const top = Math.min(...bestGroup.map((b) => b.y));
+    const bottom = Math.max(...bestGroup.map((b) => b.bottom));
+    const ticks: { pos: number; y: number; value: number }[] = [];
     for (const tb of textBoxes) {
-      if (tb.x + tb.width <= minBarX + 20) {
-        const val = parseNumericLabel(tb.text);
-        if (val !== null) {
-          yTicks.push({ y: tb.y + tb.height * 0.6, value: val });
-        }
-      }
+      if (horizontal) {
+        // Exclude labels alongside the bars. The x-axis can be above or below.
+        if (tb.y < bottom && tb.y + tb.height > top) continue;
+      } else if (tb.x + tb.width > minX + 20) continue;
+
+      const value = parseNumericLabel(tb.text);
+      if (value === null) continue;
+      const pos = horizontal ? tb.x + tb.width / 2 : -(tb.y + tb.height * 0.6);
+      ticks.push({ pos, y: tb.y, value });
     }
+    if (ticks.length < 2) return null;
+    ticks.sort((a, b) => Math.abs(a.pos - baseline) - Math.abs(b.pos - baseline));
+    const baseTick = ticks[0];
+    if (Math.abs(baseTick.pos - baseline) > 18 || baseTick.value <= 0) return null;
 
-    if (yTicks.length >= 2) {
-      // Find tick closest to the bar baseline Y
-      yTicks.sort((a, b) => Math.abs(a.y - baseLineY) - Math.abs(b.y - baseLineY));
-      const baseTick = yTicks[0];
-      const topTick = [...yTicks].sort((a, b) => a.y - b.y)[0];
+    // Only compare x ticks from the same row, avoiding unrelated numeric text.
+    const axisTicks = horizontal
+      ? ticks.filter((t) => Math.abs(t.y - baseTick.y) <= 4)
+      : ticks;
+    const endTick = axisTicks.reduce((a, b) => (a.pos > b.pos ? a : b));
+    if (endTick.pos <= baseTick.pos || endTick.value <= baseTick.value) return null;
 
-      if (
-        Math.abs(baseTick.y - baseLineY) <= 18 &&
-        baseTick.value > 0 &&
-        topTick.value > baseTick.value &&
-        baseTick.y > topTick.y
-      ) {
-        const pxPerUnit = (baseTick.y - topTick.y) / (topTick.value - baseTick.value);
-        const inferredVals = bestGroup.map(
-          (b) => baseTick.value + b.h / pxPerUnit
-        );
-        const minVal = Math.min(...inferredVals);
-        const maxVal = Math.max(...inferredVals);
-        const minLen = Math.min(...bestGroup.map((b) => b.h));
-        const maxLen = Math.max(...bestGroup.map((b) => b.h));
+    const pxPerUnit = (endTick.pos - baseTick.pos) / (endTick.value - baseTick.value);
+    const lengths = bestGroup.map((b) => (horizontal ? b.w : b.h));
+    const minLen = Math.min(...lengths);
+    const maxLen = Math.max(...lengths);
+    const minVal = baseTick.value + minLen / pxPerUnit;
+    const maxVal = baseTick.value + maxLen / pxPerUnit;
+    const dataRatio = maxVal / minVal;
+    const visualRatio = maxLen / minLen;
+    const lieFactor = Number((visualRatio / dataRatio).toFixed(2));
+    if (lieFactor <= 1.05) return null;
 
-        if (minVal > 0 && minLen > 0 && maxVal > minVal) {
-          const dataRatio = maxVal / minVal;
-          const visualRatio = maxLen / minLen;
-          const lieFactor = Number((visualRatio / dataRatio).toFixed(2));
-          if (lieFactor > 1.05) {
-            return {
-              checked: true,
-              truncatedBaseline: true,
-              estimatedLieFactor: lieFactor,
-              details: `Vertical bar baseline starts at ${baseTick.value} instead of 0 (visual ratio ${visualRatio.toFixed(2)}x vs data ratio ${dataRatio.toFixed(2)}x; Lie Factor ${lieFactor}).`,
-            };
-          }
-        }
-      }
-    }
+    return {
+      checked: true,
+      truncatedBaseline: true,
+      estimatedLieFactor: lieFactor,
+      details: `${orientation} bar baseline starts at ${baseTick.value} instead of 0 (visual ratio ${visualRatio.toFixed(2)}x vs data ratio ${dataRatio.toFixed(2)}x; Lie Factor ${lieFactor}).`,
+    };
   }
+
+  const distortion = checkAxis("Vertical") ?? checkAxis("Horizontal");
+  if (distortion) return distortion;
 
   return {
     checked: bars.length >= 2,
