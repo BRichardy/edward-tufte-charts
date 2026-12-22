@@ -52,6 +52,47 @@ describe("auditSvg", () => {
     assert.equal(report.passed, false);
   });
 
+  const horizontalBars = `<svg viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg">
+      <rect x="60" y="40" width="40" height="24" fill="#1D4ED8"/>
+      <rect x="60" y="80" width="80" height="24" fill="#1D4ED8"/>
+      <rect x="60" y="120" width="160" height="24" fill="#1D4ED8"/>
+      <g font-size="12" text-anchor="middle">
+        <text x="60" y="170">50</text>
+        <text x="140" y="170">54</text>
+        <text x="220" y="170">58</text>
+      </g>
+    </svg>`;
+
+  it("detects a truncated horizontal baseline without metadata", () => {
+    const report = auditSvg(horizontalBars);
+    assert.equal(report.passed, false);
+    assert.equal(report.lieFactor.truncatedBaseline, true);
+    // The bars show a 4x change, but their values only increase from 52 to 58.
+    assert.equal(report.lieFactor.estimatedLieFactor, 3.59);
+    assert.ok(report.findings.some((f) => f.code === "truncated-baseline"));
+  });
+
+  it("recognises horizontal ticks above the bars", () => {
+    const svg = horizontalBars.replaceAll('y="170"', 'y="20"');
+    assert.equal(auditSvg(svg).lieFactor.estimatedLieFactor, 3.59);
+  });
+
+  it("passes horizontal bars whose x-axis starts at zero", () => {
+    const svg = horizontalBars
+      .replace(">50<", ">0<")
+      .replace(">54<", ">4<")
+      .replace(">58<", ">8<");
+    const report = auditSvg(svg);
+    assert.equal(report.passed, true);
+    assert.equal(report.lieFactor.truncatedBaseline, false);
+    assert.equal(report.lieFactor.estimatedLieFactor, 1);
+  });
+
+  it("does not combine numeric labels from different rows into x-axis ticks", () => {
+    const svg = horizontalBars.replace('y="170">50', 'y="205">50');
+    assert.equal(auditSvg(svg).lieFactor.truncatedBaseline, false);
+  });
+
   it("detects chartjunk: drop shadows, pie slices, text overlap, and rotated labels", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <defs>
