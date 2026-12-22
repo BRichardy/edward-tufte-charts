@@ -9,6 +9,7 @@ import {
   auditSvg,
   collectSvgFiles,
   formatBatchReport,
+  formatGitHubAnnotations,
 } from "../skills/edward-tufte-charts/scripts/audit-svg.ts";
 
 describe("auditSvg", () => {
@@ -188,6 +189,45 @@ describe("auditBatch", () => {
   });
 });
 
+describe("GitHub Actions annotations", () => {
+  it("escapes file properties and messages, skipping informational findings", () => {
+    const report = auditSvg("<svg></svg>", "charts/a,b:50%\r\n.svg");
+    const finding = {
+      code: "contrast",
+      category: "contrast" as const,
+      message: "50%: low,\r\ncheck labels",
+      suggestion: "Use darker text",
+    };
+    report.findings = [
+      { ...finding, severity: "warn" },
+      { ...finding, severity: "info" },
+      { ...finding, severity: "error" },
+    ];
+    assert.deepEqual(formatGitHubAnnotations(report), [
+      "::warning file=charts/a%2Cb%3A50%25%0D%0A.svg::contrast: 50%25: low,%0D%0Acheck labels",
+      "::error file=charts/a%2Cb%3A50%25%0D%0A.svg::contrast: 50%25: low,%0D%0Acheck labels",
+    ]);
+  });
+
+  it("prints only annotations for every file in a directory", () => {
+    const res = runCli(["--format", "github", EXAMPLES_DIR]);
+    assert.equal(res.status, 1);
+    const lines = res.stdout.trimEnd().split(/\r?\n/);
+    assert.equal(lines.length, 27);
+    assert.equal(lines.filter((line) => line.startsWith("::error file=")).length, 7);
+    assert.equal(lines.filter((line) => line.startsWith("::warning file=")).length, 20);
+  });
+
+  it("rejects missing, unknown or conflicting formats", () => {
+    for (const flags of [["--format"], ["--format", "xml"], ["--format", "github", "--json"]]) {
+      const res = runCli([EXAMPLES_DIR, ...flags]);
+      assert.equal(res.status, 2);
+      assert.equal(res.stdout, "");
+      assert.match(res.stderr, /--format github/);
+    }
+  });
+});
+
 describe("audit-svg CLI batch mode", () => {
   it("audits a directory and prints the summary table", () => {
     const res = runCli([EXAMPLES_DIR]);
@@ -262,6 +302,14 @@ describe("audit-svg CLI batch mode", () => {
       assert.equal(warnReport.counts.errors, 0);
       assert.ok(warnReport.counts.warnings > 0);
       assert.equal(warnReport.passed, true);
+
+      const flags = [join(dir, "warn-only.svg"), "--format", "github"];
+      const github = runCli(flags);
+      assert.equal(github.status, 0);
+      assert.match(github.stdout, /^::warning file=.*warn-only\.svg::/);
+      const strictGitHub = runCli([...flags, "--strict"]);
+      assert.equal(strictGitHub.status, 1);
+      assert.equal(strictGitHub.stdout, github.stdout);
 
       const lenient = runCli([dir]);
       assert.equal(lenient.status, 0);

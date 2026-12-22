@@ -193,8 +193,25 @@ export function formatReportText(report: AuditReport): string {
   return lines.join("\n");
 }
 
+function escapeCommandData(value: string): string {
+  return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+export function formatGitHubAnnotations(report: AuditReport): string[] {
+  // Colons and commas delimit command properties, but not the message.
+  const file = escapeCommandData(report.file).replaceAll(":", "%3A").replaceAll(",", "%2C");
+  const lines: string[] = [];
+  for (const finding of report.findings) {
+    if (finding.severity === "info") continue;
+    const level = finding.severity === "warn" ? "warning" : "error";
+    const message = escapeCommandData(finding.code + ": " + finding.message);
+    lines.push(`::${level} file=${file}::${message}`);
+  }
+  return lines;
+}
+
 const USAGE =
-  "Usage: node audit-svg.ts <file.svg | directory> [more paths...] [--json] [--strict]";
+  "Usage: node audit-svg.ts <file.svg | directory> [more paths...] [--json | --format github] [--strict]";
 
 function isDirectory(path: string): boolean {
   return statSync(resolve(path), { throwIfNoEntry: false })?.isDirectory() === true;
@@ -209,13 +226,21 @@ function runSingle(file: string, jsonMode: boolean, strictMode: boolean): void {
 function main(): void {
   const args = process.argv.slice(2);
   let jsonMode = false;
+  let githubMode = false;
   let strictMode = false;
   const inputs: string[] = [];
 
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === "--json") jsonMode = true;
     else if (arg === "--strict") strictMode = true;
-    else if (arg === "-h" || arg === "--help") {
+    else if (arg === "--format") {
+      if (args[++i] !== "github") {
+        console.error(USAGE);
+        process.exit(2);
+      }
+      githubMode = true;
+    } else if (arg === "-h" || arg === "--help") {
       console.log(USAGE);
       process.exit(0);
     } else {
@@ -223,13 +248,13 @@ function main(): void {
     }
   }
 
-  if (inputs.length === 0) {
+  if (inputs.length === 0 || (githubMode && jsonMode)) {
     console.error(USAGE);
     process.exit(2);
   }
 
   // Single explicit file: keep the original single-file behavior unchanged.
-  if (inputs.length === 1 && !isDirectory(inputs[0])) {
+  if (!githubMode && inputs.length === 1 && !isDirectory(inputs[0])) {
     runSingle(inputs[0], jsonMode, strictMode);
     return;
   }
@@ -249,7 +274,7 @@ function main(): void {
   }
 
   // Several paths that point at the same single file still use single-file output.
-  if (!collected.hasDirectory && collected.files.length === 1) {
+  if (!githubMode && !collected.hasDirectory && collected.files.length === 1) {
     runSingle(collected.files[0], jsonMode, strictMode);
     return;
   }
@@ -263,10 +288,16 @@ function main(): void {
     process.exit(2);
   }
 
-  console.log(jsonMode ? JSON.stringify(batch, null, 2) : formatBatchReport(batch, strictMode));
+  if (githubMode) {
+    for (const report of batch.results) {
+      for (const line of formatGitHubAnnotations(report)) console.log(line);
+    }
+  } else {
+    console.log(jsonMode ? JSON.stringify(batch, null, 2) : formatBatchReport(batch, strictMode));
+  }
 
   if (batch.summary.failed > 0) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

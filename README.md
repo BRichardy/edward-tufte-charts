@@ -108,6 +108,10 @@ node skills/edward-tufte-charts/scripts/audit-svg.ts chart.svg --strict
 node skills/edward-tufte-charts/scripts/audit-svg.ts skills/edward-tufte-charts/examples/
 node skills/edward-tufte-charts/scripts/audit-svg.ts charts/a.svg charts/b.svg --strict
 
+# GitHub Actions: one annotation per error or warning, no summary.
+# Use instead of --json. Add --strict to fail on warnings too.
+node skills/edward-tufte-charts/scripts/audit-svg.ts charts/ --format github
+
 # Compare before.svg vs after.svg (Markdown delta table or --json)
 node skills/edward-tufte-charts/scripts/compare-svg.ts before.svg after.svg
 ```
