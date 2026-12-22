@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  decodeEntities,
   getAccumulatedTransform,
   getComputedProp,
   getTextContent,
@@ -48,5 +49,27 @@ describe("svg-parser", () => {
 
   it("throws on empty/non-SVG input", () => {
     assert.throws(() => parseSvg("plain text without tags"));
+  });
+
+  it("decodes decimal and hex numeric entities in labels and attributes", () => {
+    assert.equal(decodeEntities("&#36;42"), "$42");
+    assert.equal(decodeEntities("&#x24;42"), "$42");
+    assert.equal(decodeEntities("&#8212;"), "—");
+
+    const doc = parseSvg(
+      `<svg viewBox="0 0 200 100"><text x="5" y="15" aria-label="Cost &#36;42">&#36;42</text></svg>`,
+    );
+    const textNode = doc.allNodes.find((n) => n.tag === "text");
+    assert.ok(textNode);
+    assert.equal(getTextContent(textNode), "$42");
+    assert.equal(textNode.attrs["aria-label"], "Cost $42");
+  });
+
+  it("decodes &amp; last so escaped entities are not double-decoded", () => {
+    assert.equal(decodeEntities("&amp;lt;"), "&lt;");
+    assert.equal(decodeEntities("&amp;#36;42"), "&#36;42");
+    assert.equal(decodeEntities("&amp;#x24;42"), "&#x24;42");
+    assert.equal(decodeEntities("&amp;amp;"), "&amp;");
+    assert.equal(decodeEntities("A &amp; B &lt; C"), "A & B < C");
   });
 });
