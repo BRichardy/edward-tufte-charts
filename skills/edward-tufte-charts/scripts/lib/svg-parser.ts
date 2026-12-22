@@ -77,6 +77,15 @@ export function parseStyleString(raw: string | undefined): Record<string, string
 
 export function parseCssBlock(css: string): Record<string, Record<string, string>> {
   const rules: Record<string, Record<string, string>> = {};
+  addCssBlock(css, rules, createCascade(rules));
+  return rules;
+}
+
+function addCssBlock(
+  css: string,
+  rules: Record<string, Record<string, string>>,
+  cascade: CssCascade
+): void {
   const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
   let match: RegExpExecArray | null;
@@ -87,9 +96,9 @@ export function parseCssBlock(css: string): Record<string, Record<string, string
       const s = sel.trim();
       if (!s) continue;
       rules[s] = { ...(rules[s] ?? {}), ...body };
+      recordDeclarations(cascade, s, body);
     }
   }
-  return rules;
 }
 
 export function parseNumber(raw: string | undefined, fallback = 0): number {
@@ -125,6 +134,7 @@ export function parseSvg(source: string): SvgDocument {
   const stack: SvgNode[] = [];
   const allNodes: SvgNode[] = [];
   const cssRules: Record<string, Record<string, string>> = {};
+  const cascade = createCascade(cssRules);
 
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(cleaned)) !== null) {
@@ -145,10 +155,7 @@ export function parseSvg(source: string): SvgDocument {
         if (stack[i].tag === tag) {
           const popped = stack[i];
           if (popped.tag === "style" && popped.text.trim()) {
-            const parsed = parseCssBlock(popped.text);
-            for (const [sel, props] of Object.entries(parsed)) {
-              cssRules[sel] = { ...(cssRules[sel] ?? {}), ...props };
-            }
+            addCssBlock(popped.text, cssRules, cascade);
           }
           stack.length = i;
           break;
@@ -230,6 +237,129 @@ export function parseSvg(source: string): SvgDocument {
   };
 }
 
+function getSimpleStyleSelector(
+  node: SvgNode,
+  key: string,
+  cssRules: Record<string, Record<string, string>>
+): string | undefined {
+  const id = node.attrs["id"];
+  if (id && cssRules[`#${id}`]?.[key] !== undefined) {
+    return `#${id}`;
+  }
+
+  const classAttr = node.attrs["class"];
+  if (classAttr) {
+    for (const cls of classAttr.trim().split(/\s+/)) {
+      if (cssRules[`.${cls}`]?.[key] !== undefined) {
+        return `.${cls}`;
+      }
+      if (cssRules[`${node.tag}.${cls}`]?.[key] !== undefined) {
+        return `${node.tag}.${cls}`;
+      }
+    }
+  }
+
+  return cssRules[node.tag]?.[key] === undefined ? undefined : node.tag;
+}
+
+interface SelectorPart {
+  tag: string | undefined;
+  id: string | undefined;
+  className: string | undefined;
+  directChild: boolean;
+}
+
+type Specificity = [ids: number, classes: number, tags: number];
+
+interface SelectorChain {
+  parts: SelectorPart[];
+  specificity: Specificity;
+  order: number;
+}
+
+interface CssCascade {
+  nextOrder: number;
+  declarationOrder: Map<string, Map<string, number>>;
+  chainsByProperty: Map<string, Map<string, SelectorChain>>;
+}
+
+// Keep the public selector-to-declaration map while retaining per-property source order.
+const cssCascades = new WeakMap<Record<string, Record<string, string>>, CssCascade>();
+
+function createCascade(rules: Record<string, Record<string, string>>): CssCascade {
+  const cascade: CssCascade = { nextOrder: 0, declarationOrder: new Map(), chainsByProperty: new Map() };
+  cssCascades.set(rules, cascade);
+  return cascade;
+}
+
+function recordDeclarations(
+  cascade: CssCascade,
+  selector: string,
+  declarations: Record<string, string>
+): void {
+  const order = cascade.nextOrder++;
+  const orders = cascade.declarationOrder.get(selector) ?? new Map<string, number>();
+  cascade.declarationOrder.set(selector, orders);
+  const parts = parseSelectorChain(selector);
+  const specificity: Specificity = [0, 0, 0];
+  if (parts) {
+    for (const { tag, id, className } of parts) {
+      if (id) specificity[0]++;
+      if (className) specificity[1]++;
+      if (tag) specificity[2]++;
+    }
+  }
+  for (const property of Object.keys(declarations)) {
+    orders.set(property, order);
+    if (!parts) continue;
+    const matching = cascade.chainsByProperty.get(property) ?? new Map<string, SelectorChain>();
+    matching.set(selector, { parts, specificity, order });
+    cascade.chainsByProperty.set(property, matching);
+  }
+}
+
+function parseSelectorChain(selector: string): SelectorPart[] | undefined {
+  if (!/[\s>]/.test(selector)) return undefined;
+  const tokens = selector.replace(/\s*>\s*/g, " > ").trim().split(/\s+/);
+  const parts: SelectorPart[] = [];
+  let directChild = false;
+  for (const token of tokens) {
+    if (token === ">" && parts.length && !directChild) {
+      directChild = true;
+      continue;
+    }
+    const compound = /^(?:([a-zA-Z_][\w-]*)|#([\w-]+))?(?:\.([\w-]+))?$/.exec(token);
+    if (!compound || !token) return undefined;
+    const [, tag, id, className] = compound;
+    parts.push({ tag, id, className, directChild });
+    directChild = false;
+  }
+  return parts.length > 1 && !directChild ? parts : undefined;
+}
+
+function matchesSelectorChain(node: SvgNode, parts: SelectorPart[]): boolean {
+  const lineage: SvgNode[] = [];
+  for (let current: SvgNode | null = node; current; current = current.parent) {
+    lineage.push(current);
+  }
+  const matchesParent = parts.map(() => false);
+  const matchesAncestor = parts.map(() => false);
+  for (const element of lineage.reverse()) {
+    const classes = element.attrs["class"]?.trim().split(/\s+/) ?? [];
+    // Read earlier positions before overwriting them with this element's matches.
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const { tag, id, className, directChild } = parts[i];
+      const prefixMatches = i === 0 || (directChild ? matchesParent[i - 1] : matchesAncestor[i - 1]);
+      matchesParent[i] = prefixMatches &&
+        (!tag || element.tag === tag) &&
+        (!id || element.attrs["id"] === id) &&
+        (!className || classes.includes(className));
+      matchesAncestor[i] ||= matchesParent[i];
+    }
+  }
+  return matchesParent[parts.length - 1];
+}
+
 function getOwnStyleProp(
   node: SvgNode,
   prop: string,
@@ -239,29 +369,42 @@ function getOwnStyleProp(
   if (node.style[key] !== undefined) return node.style[key];
   if (node.attrs[key] !== undefined) return node.attrs[key];
 
-  // Check #id, .class, and tag CSS rules
-  const id = node.attrs["id"];
-  if (id && cssRules[`#${id}`]?.[key] !== undefined) {
-    return cssRules[`#${id}`][key];
-  }
-
-  const classAttr = node.attrs["class"];
-  if (classAttr) {
-    for (const cls of classAttr.trim().split(/\s+/)) {
-      if (cssRules[`.${cls}`]?.[key] !== undefined) {
-        return cssRules[`.${cls}`][key];
-      }
-      if (cssRules[`${node.tag}.${cls}`]?.[key] !== undefined) {
-        return cssRules[`${node.tag}.${cls}`][key];
-      }
+  const simpleSelector = getSimpleStyleSelector(node, key, cssRules);
+  const simpleValue = simpleSelector === undefined ? undefined : cssRules[simpleSelector][key];
+  let cascade = cssCascades.get(cssRules);
+  if (!cascade) {
+    // A caller can provide a plain rule map instead of a parsed stylesheet.
+    cascade = { nextOrder: 0, declarationOrder: new Map(), chainsByProperty: new Map() };
+    for (const [selector, declarations] of Object.entries(cssRules)) {
+      recordDeclarations(cascade, selector, declarations);
     }
   }
+  const chains = cascade.chainsByProperty.get(key);
+  if (!chains) return simpleValue;
 
-  if (cssRules[node.tag]?.[key] !== undefined) {
-    return cssRules[node.tag][key];
+  let winner = simpleSelector;
+  let best: Specificity = [-1, -1, -1];
+  let bestOrder = -1;
+  if (simpleSelector !== undefined) {
+    if (simpleSelector.startsWith("#")) best = [1, 0, 0];
+    else if (simpleSelector.startsWith(".")) best = [0, 1, 0];
+    else if (simpleSelector === node.tag) best = [0, 0, 1];
+    else best = [0, 1, 1];
+    bestOrder = cascade.declarationOrder.get(simpleSelector)?.get(key) ?? -1;
   }
-
-  return undefined;
+  for (const [selector, chain] of chains) {
+    const { parts, specificity, order } = chain;
+    const comparison = specificity[0] - best[0] ||
+      specificity[1] - best[1] ||
+      specificity[2] - best[2] ||
+      order - bestOrder;
+    if (comparison > 0 && cssRules[selector]?.[key] !== undefined && matchesSelectorChain(node, parts)) {
+      winner = selector;
+      best = specificity;
+      bestOrder = order;
+    }
+  }
+  return winner === undefined ? undefined : cssRules[winner][key];
 }
 
 export function getComputedProp(
