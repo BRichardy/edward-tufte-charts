@@ -52,6 +52,53 @@ describe("auditSvg", () => {
     assert.equal(report.passed, false);
   });
 
+  it("uses the first tspan's coordinates for labels far apart", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <g transform="translate(10, 20)">
+        <text font-size="12"><tspan x="20" y="30">First label</tspan></text>
+        <text font-size="12"><tspan x="200" y="140">Second label</tspan></text>
+      </g>
+    </svg>`;
+    const report = auditSvg(svg, "tspan-position.svg");
+    assert.ok(!report.findings.some((f) => f.code === "text-overlap"));
+  });
+
+  it("still detects overlap when tspans override their parent coordinates", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="30" y="30" font-size="12"><tspan x="100" y="100">First label</tspan></text>
+      <text x="200" y="200" font-size="12"><tspan x="100" y="100">Second label</tspan></text>
+    </svg>`;
+    const report = auditSvg(svg, "tspan-overlap.svg");
+    assert.ok(report.findings.some((f) => f.code === "text-overlap"));
+  });
+
+  it("resolves each coordinate independently through nested tspans", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="20" y="20" font-size="12"><tspan x="120"><tspan y="90">First label</tspan></tspan></text>
+      <text x="120" y="90" font-size="12">Second label</text>
+    </svg>`;
+    const report = auditSvg(svg, "nested-tspan.svg");
+    assert.ok(report.findings.some((f) => f.code === "text-overlap"));
+  });
+
+  it("does not use later tspan coordinates to move leading text", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="20" y="40" font-size="12">First <tspan x="200" y="200">label</tspan></text>
+      <text x="20" y="40" font-size="12">Second label</text>
+    </svg>`;
+    const report = auditSvg(svg, "leading-text.svg");
+    assert.ok(report.findings.some((f) => f.code === "text-overlap"));
+  });
+
+  it("does not move a first unpositioned tspan to the next span's position", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="20" y="40" font-size="12"><tspan>First</tspan><tspan x="200" y="200"> label</tspan></text>
+      <text x="20" y="40" font-size="12">Second label</text>
+    </svg>`;
+    const report = auditSvg(svg, "later-tspan.svg");
+    assert.ok(report.findings.some((f) => f.code === "text-overlap"));
+  });
+
   it("detects chartjunk: drop shadows, pie slices, text overlap, and rotated labels", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <defs>
