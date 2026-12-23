@@ -52,6 +52,41 @@ describe("auditSvg", () => {
     assert.equal(report.passed, false);
   });
 
+  const shadowFilter = '<filter id="shadow"><feDropShadow dx="2" dy="2" stdDeviation="2"/></filter>';
+  const grayFilter = '<filter id="gray"><feColorMatrix type="saturate" values="0"/></filter>';
+  const chartBar = '<rect width="50" height="80" fill="#2563EB"/>';
+
+  function auditShadow(defs: string, content: string) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
+      <defs>${defs}</defs>
+      <rect width="500" height="300" fill="#FFFFFF"/>
+      ${content}
+    </svg>`;
+    return auditSvg(svg).findings.some((finding) => finding.code === "drop-shadow");
+  }
+
+  it("reports shadow or blur filters referenced by rendered chart elements", () => {
+    assert.equal(auditShadow(shadowFilter, '<rect width="50" height="80" filter="url(#shadow)"/>'), true);
+    assert.equal(auditShadow(shadowFilter, `<g style="filter: url( '#shadow' )">${chartBar}</g>`), true);
+    assert.equal(auditShadow('<filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>',
+      `<style>.blur { filter: url(#blur) }</style><g class="blur">${chartBar}</g>`), true);
+  });
+
+  it("does not report unused shadow definitions or unrelated filters", () => {
+    assert.equal(auditShadow(shadowFilter, chartBar), false);
+    assert.equal(auditShadow(grayFilter, '<rect width="50" height="80" filter="url(#gray)"/>'), false);
+    assert.equal(auditShadow(shadowFilter + grayFilter,
+      '<rect width="50" height="80" style="filter: url(#gray)"/>'), false);
+    assert.equal(auditShadow(shadowFilter, '<rect width="50" height="80" filter="url(#missing)"/>'), false);
+  });
+
+  it("does not report a filter used only by hidden or non-rendered chart elements", () => {
+    assert.equal(auditShadow(shadowFilter, `<g display="none" filter="url(#shadow)">${chartBar}</g>`), false);
+    assert.equal(auditShadow(shadowFilter, `<g visibility="hidden" filter="url(#shadow)">${chartBar}</g>`), false);
+    assert.equal(auditShadow(shadowFilter, `<g opacity="0" filter="url(#shadow)">${chartBar}</g>`), false);
+    assert.equal(auditShadow(shadowFilter + `<g filter="url(#shadow)">${chartBar}</g>`, chartBar), false);
+  });
+
   it("detects chartjunk: drop shadows, pie slices, text overlap, and rotated labels", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <defs>
