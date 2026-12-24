@@ -123,6 +123,47 @@ node skills/edward-tufte-charts/scripts/compare-svg.ts before.svg after.svg
 - **Chartjunk** catches 4-sided box borders, heavy gridlines, drop shadows or blur filters, gradient data fills, floating legend boxes, pie/donut slices, and rainbow palettes with more than 3 saturated hues.
 - **Typography and contrast** flag rotated labels, font sizes under `10px`, missing `tabular-nums` on numeric labels, overlapping text boxes, and WCAG 2.1 contrast failures against the canvas.
 
+### Marking up an SVG for a more accurate audit
+
+`audit-svg.ts` reads `data-role`, `id`, and `class` on each element and its ancestors (case-insensitive, whole-word match) to separate data ink from chart chrome:
+
+| Purpose | Recognized names / attributes | How the audit treats them |
+| --- | --- | --- |
+| **Data ink** (`explicitData`) | `data`, `series`, `bars`, `lines`, `points`, `slope`, `direct-label`, `callout`, `sparkline`, `annotation` | Counts matching shapes as data ink (takes precedence if a chrome name is also present on an ancestor). |
+| **Chrome / non-data ink** (`explicitChrome`) | `legend`, `grid`, `gridline`, `chart-box`, `frame`, `chrome`, `shadow`, `axis`, `ticks`, `decoration`, `background` | Counts matching shapes as non-data ink. Using `legend` also triggers the `floating-legend` warning. |
+| **Axis baseline / spine** | `axis-baseline`, `spine`, `range-frame` | Prevents long horizontal or vertical `<line>` elements from being flagged as heavy gridlines. |
+| **Bar Lie Factor** (`<rect>`) | `data-value`, `data-baseline` | Compares bar length ratios against value ratios and flags any `data-baseline` above `0` as truncated. |
+
+Long horizontal or vertical `<line>` elements (at least 25% of `min(viewBox width, viewBox height)`) default to non-data ink unless given a data name. On `<text>` elements, `legend`, `watermark`, and `chrome` count as non-data ink, while `axis` and `tick` split weight between chrome (35%) and data ink (65%).
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 150" width="420" height="150">
+  <rect width="420" height="150" fill="#FCFBF8"/>
+
+  <!-- Minimal baseline (axis chrome, not flagged as a heavy gridline) -->
+  <g class="range-frame">
+    <line class="axis-baseline" x1="90" y1="30" x2="90" y2="106" stroke="#78716C" stroke-width="1"/>
+    <text class="tick" x="90" y="124" text-anchor="middle" font-size="11" fill="#57534E" style="font-variant-numeric: tabular-nums">0%</text>
+  </g>
+
+  <!-- Subtle reference line counted as chrome -->
+  <g class="grid">
+    <line x1="250" y1="30" x2="250" y2="106" stroke="#E7E5E4" stroke-width="0.75"/>
+  </g>
+
+  <!-- Data bars with explicit values and zero baseline for Lie Factor checks -->
+  <g class="bars" data-role="data">
+    <text x="80" y="54" text-anchor="end" font-size="12" fill="#44403C">Control</text>
+    <rect x="90" y="38" width="160" height="22" fill="#A8A29E" data-value="50" data-baseline="0"/>
+    <text class="direct-label" x="258" y="54" font-size="12" fill="#44403C" style="font-variant-numeric: tabular-nums">50%</text>
+
+    <text x="80" y="92" text-anchor="end" font-size="12" font-weight="700" fill="#1C1917">Variant</text>
+    <rect x="90" y="76" width="192" height="22" fill="#B91C1C" data-value="60" data-baseline="0"/>
+    <text class="direct-label" x="290" y="92" font-size="12" font-weight="700" fill="#B91C1C" style="font-variant-numeric: tabular-nums">60%</text>
+  </g>
+</svg>
+```
+
 ## Development
 
 ```bash
