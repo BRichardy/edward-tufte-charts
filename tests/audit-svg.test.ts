@@ -101,6 +101,61 @@ describe("auditSvg", () => {
     assert.match(auditSvg(svg).lieFactor.details, /Not a bar chart/);
   });
 
+  function contrastOnBar(textFill: string, bar: string, x = 100) {
+    return auditSvg(`<svg viewBox="0 0 400 300">
+      <rect width="400" height="300" fill="#FFFFFF"/>
+      <g transform="translate(20, 10)">${bar}</g>
+      <text x="${x}" y="110" font-size="12" text-anchor="middle" fill="${textFill}">42%</text>
+    </svg>`);
+  }
+
+  it("measures label contrast against the bar under the label", () => {
+    const bar = '<rect x="50" y="50" width="60" height="150" fill="#1E3A8A"/>';
+
+    const readable = contrastOnBar("#FFFFFF", bar);
+    assert.ok(!readable.findings.some((f) => f.category === "contrast"));
+    assert.equal(readable.stats.minTextContrast, 10.36);
+
+    const unreadable = contrastOnBar("#1C1917", bar);
+    assert.ok(unreadable.findings.some((f) => f.code === "low-contrast"));
+    assert.equal(unreadable.passed, false);
+
+    const beside = contrastOnBar("#FFFFFF", bar, 250);
+    assert.equal(beside.stats.minTextContrast, 1);
+  });
+
+  it("uses the topmost visible bar fill, including opacity", () => {
+    const dark = '<rect x="50" y="50" width="60" height="150" fill="#1E3A8A"/>';
+    const light = '<rect x="50" y="50" width="60" height="150" fill="#FFFFFF"/>';
+    assert.equal(contrastOnBar("#FFFFFF", dark + light).stats.minTextContrast, 1);
+    assert.equal(contrastOnBar("#FFFFFF", `<g opacity="0">${dark}</g>`).stats.minTextContrast, 1);
+    assert.equal(contrastOnBar("#FFFFFF", `<g display="none">${dark}</g>`).stats.minTextContrast, 1);
+    assert.equal(contrastOnBar("#FFFFFF", `<g visibility="hidden">${dark}</g>`).stats.minTextContrast, 1);
+    const faded = contrastOnBar("#FFFFFF", `<g opacity="0.2">${dark}</g>`).stats.minTextContrast;
+    assert.ok(faded !== null && faded > 1 && faded < 3);
+  });
+
+  it("ignores bars whose position cannot be resolved", () => {
+    const bar = '<rect width="300" height="300" fill="#1E3A8A"/>';
+    const unresolved = [
+      `<g transform="scale(0.5)">${bar}</g>`,
+      `<g transform="matrix(0.5 0 0 0.5 0 0)">${bar}</g>`,
+      `<g transform="skewX(-60)">${bar}</g>`,
+      `<g style="transform: scale(0.5)">${bar}</g>`,
+      '<rect x="10%" y="50" width="200" height="150" fill="#1E3A8A"/>',
+      '<rect x="50" y="10%" width="60" height="150" fill="#1E3A8A"/>',
+      '<rect x="50" y="50" width="80%" height="150" fill="#1E3A8A"/>',
+      '<rect x="50" y="50" width="60" height="80%" fill="#1E3A8A"/>',
+    ];
+    for (const rect of unresolved) {
+      assert.equal(contrastOnBar("#FFFFFF", rect).stats.minTextContrast, 1, rect);
+      assert.ok(!contrastOnBar("#1C1917", rect).findings.some((f) => f.category === "contrast"), rect);
+    }
+
+    const px = '<rect x="50px" y="50px" width="60px" height="150px" fill="#1E3A8A"/>';
+    assert.equal(contrastOnBar("#FFFFFF", px).stats.minTextContrast, 10.36);
+  });
+
   it("detects chartjunk: drop shadows, pie slices, text overlap, and rotated labels", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <defs>

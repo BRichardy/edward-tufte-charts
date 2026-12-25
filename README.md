@@ -121,7 +121,7 @@ node skills/edward-tufte-charts/scripts/compare-svg.ts before.svg after.svg
 - **Data-Ink Ratio** compares data-bearing geometry ink against structural chrome. The paper background is not counted as ink, while box borders, tinted plot areas, heavy grids, legends, and shadows are.
 - **Lie Factor and baseline integrity** detect truncated bar-chart baselines automatically from bar heights and axis ticks (or `data-value` / `data-baseline` attributes) and flag a Lie Factor above `1.05`.
 - **Chartjunk** catches 4-sided box borders, heavy gridlines, drop shadows or blur filters, gradient data fills, floating legend boxes, pie/donut slices, and rainbow palettes with more than 3 saturated hues.
-- **Typography and contrast** flag rotated labels, font sizes under `10px`, missing `tabular-nums` on numeric labels, overlapping text boxes, and WCAG 2.1 contrast failures against the canvas.
+- **Typography and contrast** flag rotated labels, font sizes under `10px`, missing `tabular-nums` on numeric labels, overlapping text boxes, and WCAG 2.1 contrast failures against the bar or canvas behind each label.
 
 ## Development
 
