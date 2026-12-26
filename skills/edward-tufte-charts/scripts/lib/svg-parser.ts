@@ -24,7 +24,18 @@ export interface SvgDocument {
   allNodes: SvgNode[];
 }
 
+/** SVG's matrix(a b c d e f): x' = ax + cy + e, y' = bx + dy + f. */
+export interface Matrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
 export interface TransformInfo {
+  matrix: Matrix;
   tx: number;
   ty: number;
   rotateDeg: number;
@@ -520,38 +531,70 @@ export function getEffectiveOpacity(
   return op;
 }
 
+const IDENTITY: Matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+const TRANSFORM_FUNCTION = /(matrix|translate|scale|rotate|skewx|skewy)\s*\(([^)]*)\)/gi;
+const SVG_NUMBER = /[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;
+
+function multiply(outer: Matrix, inner: Matrix): Matrix {
+  return {
+    a: outer.a * inner.a + outer.c * inner.b,
+    b: outer.b * inner.a + outer.d * inner.b,
+    c: outer.a * inner.c + outer.c * inner.d,
+    d: outer.b * inner.c + outer.d * inner.d,
+    e: outer.a * inner.e + outer.c * inner.f + outer.e,
+    f: outer.b * inner.e + outer.d * inner.f + outer.f,
+  };
+}
+
+export function applyMatrix(m: Matrix, x: number, y: number): { x: number; y: number } {
+  return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+}
+
+const radians = (degrees: number): number => (degrees * Math.PI) / 180;
+
+function translation(x: number, y: number): Matrix {
+  return { ...IDENTITY, e: x, f: y };
+}
+
+function functionMatrix(name: string, args: number[]): Matrix {
+  const [first, second, third] = args;
+  if (name === "matrix" && args.length === 6) {
+    const [a, b, c, d, e, f] = args;
+    return { a, b, c, d, e, f };
+  }
+  if (first === undefined) return IDENTITY;
+  if (name === "translate") return translation(first, second ?? 0);
+  if (name === "scale") return { ...IDENTITY, a: first, d: second ?? first };
+  if (name === "skewx") return { ...IDENTITY, c: Math.tan(radians(first)) };
+  if (name === "skewy") return { ...IDENTITY, b: Math.tan(radians(first)) };
+  if (name !== "rotate") return IDENTITY;
+  const cos = Math.cos(radians(first));
+  const sin = Math.sin(radians(first));
+  const turn = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+  if (third === undefined) return turn;
+  return multiply(multiply(translation(second, third), turn), translation(-second, -third));
+}
+
+function describeMatrix(matrix: Matrix): TransformInfo {
+  const rotateDeg = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+  return { matrix, tx: matrix.e, ty: matrix.f, rotateDeg };
+}
+
 export function parseTransform(raw: string | undefined): TransformInfo {
-  const info: TransformInfo = { tx: 0, ty: 0, rotateDeg: 0 };
-  if (!raw) return info;
-
-  const translateRe = /translate\(\s*([-+]?\d*\.?\d+)(?:[\s,]+([-+]?\d*\.?\d+))?\s*\)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = translateRe.exec(raw)) !== null) {
-    info.tx += Number(m[1]) || 0;
-    info.ty += Number(m[2]) || 0;
+  let matrix = IDENTITY;
+  for (const [, name, list] of (raw ?? "").matchAll(TRANSFORM_FUNCTION)) {
+    const args = (list.match(SVG_NUMBER) ?? []).map(Number);
+    matrix = multiply(matrix, functionMatrix(name.toLowerCase(), args));
   }
-
-  const rotateRe = /rotate\(\s*([-+]?\d*\.?\d+)/gi;
-  while ((m = rotateRe.exec(raw)) !== null) {
-    info.rotateDeg += Number(m[1]) || 0;
-  }
-
-  return info;
+  return describeMatrix(matrix);
 }
 
 export function getAccumulatedTransform(node: SvgNode): TransformInfo {
-  let tx = 0;
-  let ty = 0;
-  let rotateDeg = 0;
-  let cur: SvgNode | null = node;
-  while (cur) {
-    const t = parseTransform(cur.attrs["transform"]);
-    tx += t.tx;
-    ty += t.ty;
-    rotateDeg += t.rotateDeg;
-    cur = cur.parent;
+  let matrix = IDENTITY;
+  for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
+    matrix = multiply(parseTransform(cur.attrs["transform"]).matrix, matrix);
   }
-  return { tx, ty, rotateDeg };
+  return describeMatrix(matrix);
 }
 
 export function getTextContent(node: SvgNode): string {
