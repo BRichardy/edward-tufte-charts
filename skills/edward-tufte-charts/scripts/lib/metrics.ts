@@ -7,6 +7,7 @@ import {
   type RgbColor,
 } from "./color.ts";
 import {
+  applyMatrix,
   getAccumulatedTransform,
   getAncestorDescriptor,
   getComputedProp,
@@ -16,6 +17,7 @@ import {
   parseNumber,
   parseRectangularPath,
   parseSvg,
+  type Matrix,
   type SvgDocument,
   type SvgNode,
   type ViewBox,
@@ -168,6 +170,33 @@ interface TextBox {
   rotateDeg: number;
 }
 
+/**
+ * How a matrix stretches text: width along the baseline, height at right angles
+ * to it. The height is the on-screen font size, so a non-uniform scale(sx, sy)
+ * gives |sy|. Rounded so that a pure rotation leaves 10px at exactly 10px.
+ */
+function textScale({ a, b, c, d }: Matrix): { width: number; height: number } {
+  const round = (value: number) => Math.round(value * 1e6) / 1e6;
+  const width = Math.hypot(a, b);
+  const height = width === 0 ? 0 : Math.abs(a * d - b * c) / width;
+  return { width: round(width), height: round(height) };
+}
+
+/** The upright box around a transformed rectangle. */
+function mapBounds(matrix: Matrix, { x, y, width, height }: ViewBox): ViewBox {
+  const corners = [
+    applyMatrix(matrix, x, y),
+    applyMatrix(matrix, x + width, y),
+    applyMatrix(matrix, x, y + height),
+    applyMatrix(matrix, x + width, y + height),
+  ];
+  const xs = corners.map((corner) => corner.x);
+  const ys = corners.map((corner) => corner.y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
+}
+
 function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
   const text = getTextContent(node);
   if (!text) return null;
@@ -182,14 +211,19 @@ function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
     getComputedProp(node, "text-anchor", doc.cssRules) ?? "start"
   ).toLowerCase();
 
-  const estWidth = Math.max(fontSize * 0.6, text.length * fontSize * 0.54);
-  const estHeight = fontSize * 0.95;
+  // x and y carry the matrix's translation; take it off to map the local point.
+  const origin = applyMatrix(tf.matrix, x - tf.tx, y - tf.ty);
+  const scale = textScale(tf.matrix);
+  const screenFontSize = fontSize * scale.height;
 
-  let left = x;
-  if (anchor === "middle") left = x - estWidth / 2;
-  else if (anchor === "end") left = x - estWidth;
+  const estWidth = Math.max(fontSize * 0.6, text.length * fontSize * 0.54) * scale.width;
+  const estHeight = screenFontSize * 0.95;
 
-  const top = y - estHeight * 0.8;
+  let left = origin.x;
+  if (anchor === "middle") left = origin.x - estWidth / 2;
+  else if (anchor === "end") left = origin.x - estWidth;
+
+  const top = origin.y - estHeight * 0.8;
   const normRot = ((tf.rotateDeg % 360) + 360) % 360;
   const rotated = normRot > 2 && normRot < 358;
 
@@ -200,7 +234,7 @@ function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
     y: top,
     width: estWidth,
     height: estHeight,
-    fontSize,
+    fontSize: screenFontSize,
     rotated,
     rotateDeg: tf.rotateDeg,
   };
@@ -221,7 +255,7 @@ function pathBarBounds(
   let bottom = top + bounds.height;
   for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
     if (getComputedProp(cur, "display", doc.cssRules) === "none") return null;
-    // The audit's coordinates only account for translations.
+    // Path bars are only measured under translations.
     const transform = getComputedProp(cur, "transform", doc.cssRules);
     if (transform && (
       transform !== cur.attrs["transform"] ||
@@ -284,13 +318,12 @@ function detectLieFactor(
     const visibility = getComputedProp(node, "visibility", doc.cssRules);
     if (visibility === "hidden" || visibility === "collapse") continue;
 
-    const tf = getAccumulatedTransform(node);
-    const bounds = node.tag === "rect" ? {
-      x: parseNumber(node.attrs["x"]) + tf.tx,
-      y: parseNumber(node.attrs["y"]) + tf.ty,
+    const bounds = node.tag === "rect" ? mapBounds(getAccumulatedTransform(node).matrix, {
+      x: parseNumber(node.attrs["x"]),
+      y: parseNumber(node.attrs["y"]),
       width: parseNumber(node.attrs["width"]),
       height: parseNumber(node.attrs["height"]),
-    } : pathBarBounds(node, doc, clipPaths);
+    }) : pathBarBounds(node, doc, clipPaths);
     if (!bounds) continue;
     const { x, y, width: w, height: h } = bounds;
     if (w <= 0 || h <= 0) continue;
