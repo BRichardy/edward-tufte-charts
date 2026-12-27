@@ -144,6 +144,30 @@ describe("svg-parser", () => {
     assert.deepEqual(doc.allNodes.map((node) => node.tag), ["svg", "text"]);
   });
 
+  it("keeps a tag whose unquoted attribute contains a stray quote", () => {
+    const doc = parseSvg(`<svg>
+      <text data-x=don't fill="#ffffff">One</text>
+      <text data-x=can't fill="#eeeeee" aria-label="a > b">Two</text>
+      <text data-x="5"" fill="#dddddd">Three</text>
+    </svg>`);
+
+    assert.deepEqual(
+      doc.root.children.map((node) => [node.tag, node.attrs["fill"], getTextContent(node)]),
+      [["text", "#ffffff", "One"], ["text", "#eeeeee", "Two"], ["text", "#dddddd", "Three"]],
+    );
+  });
+
+  it("ignores comment and instruction openers inside DOCTYPE entity values", () => {
+    for (const opener of ["<!--", "<?"]) {
+      const doc = parseSvg(
+        `<?xml version="1.0"?><!-- it's --><!DOCTYPE svg [<!ENTITY o "${opener}">]>` +
+          "<svg><!-- axis --><?note x?><rect/><line/></svg>",
+      );
+      assert.equal(doc.root.tag, "svg");
+      assert.deepEqual(doc.root.children.map((node) => node.tag), ["rect", "line"]);
+    }
+  });
+
   it("parses unterminated tags and quotes without catastrophic backtracking", () => {
     const size = 50_000;
     for (const tail of [
@@ -153,6 +177,7 @@ describe("svg-parser", () => {
       `<${" ".repeat(size)}`,
       `<${"a".repeat(size)}`,
       '<a b="'.repeat(size / 6),
+      `<text ${"a='1' = ".repeat(size / 8)}`,
     ]) {
       const start = performance.now();
       parseSvg(`<svg>${tail}`);

@@ -181,20 +181,23 @@ function parseAttributes(attrSource: string): Record<string, string> {
 }
 
 // Quoted values may contain ">" and "[", so markup patterns must consume them whole.
-const QUOTED = String.raw`"[^"]*"|'[^']*'`;
-const DOCTYPE_RE = new RegExp(
-  String.raw`^[^<]*<!DOCTYPE(?:[^<>"'[]|${QUOTED})*(?:\[(?:[^\]"']|${QUOTED})*\]\s*)?>`,
-  "i"
-);
+// Alternatives never overlap, which keeps failed matches from backtracking exponentially.
+const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
+const MISC = String.raw`<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>`;
+const DOCTYPE =
+  String.raw`<!DOCTYPE(?:[^<>"'[]|${QUOTED})*(?:\[(?:[^\]"'<]|${QUOTED}|${MISC}|<(?!!--|\?))*\]\s*)?>`;
+const PROLOG_RE = new RegExp(String.raw`^(?:[^<]|${MISC})*(?:${DOCTYPE})?`, "i");
+// A quote only opens a value directly after "="; elsewhere it is an ordinary character.
+const ATTRS = String.raw`(?:[^<>=]|=\s*${QUOTED}|=(?!\s*${QUOTED}))*`;
 const TOKEN_PATTERN =
-  String.raw`<\s*(?:(\/)\s*)?([a-zA-Z_][a-zA-Z0-9_.:-]*)(?![a-zA-Z0-9_.:-])((?:[^<>"']|${QUOTED})*)>|([^<]+)`;
+  String.raw`<\s*(?:(\/)\s*)?([a-zA-Z_][a-zA-Z0-9_.:-]*)(?![a-zA-Z0-9_.:-])(${ATTRS})>|([^<]+)`;
 
 export function parseSvg(source: string): SvgDocument {
-  // Strip XML declaration, comments, DOCTYPE, and CDATA wrappers
+  // Strip the prolog (XML declaration, DOCTYPE), comments, and CDATA wrappers
   const cleaned = source
+    .replace(PROLOG_RE, "")
     .replace(/<\?[\s\S]*?\?>/g, "")
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(DOCTYPE_RE, "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
 
   const tokenRe = new RegExp(TOKEN_PATTERN, "g");
