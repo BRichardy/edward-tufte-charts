@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" width="680" height="420">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" width="680" height="420" role="img" aria-labelledby="quarterly-revenue-title" aria-describedby="quarterly-revenue-desc">
+  <title id="quarterly-revenue-title">Annual recurring revenue by segment, 2024 to 2026</title>
+  <desc id="quarterly-revenue-desc">Enterprise revenue rose 86% from $4.2 million to $7.8 million. Legacy On-Prem revenue fell 42% from $3.1 million to $1.8 million.</desc>
   <style>
     .title { font-family: Georgia, 'Times New Roman', serif; font-size: 18px; font-weight: 700; fill: #1C1917; }
     .subtitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 12px; fill: #57534E; }

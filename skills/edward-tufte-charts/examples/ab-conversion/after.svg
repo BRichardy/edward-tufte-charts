@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 340" width="680" height="340">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 340" width="680" height="340" role="img" aria-labelledby="ab-conversion-title" aria-describedby="ab-conversion-desc">
+  <title id="ab-conversion-title">Checkout conversion rate by A/B test group</title>
+  <desc id="ab-conversion-desc">Conversion was 52.4% for control A and 54.8% for variant B, a gain of 2.4 percentage points.</desc>
   <style>
     .title { font-family: Georgia, 'Times New Roman', serif; font-size: 18px; font-weight: 700; fill: #1C1917; }
     .subtitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 12px; fill: #57534E; }
