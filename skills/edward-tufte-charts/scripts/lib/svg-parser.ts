@@ -186,9 +186,9 @@ const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
 const MISC = String.raw`<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>`;
 const DOCTYPE =
   String.raw`<!DOCTYPE(?:[^<>"'[]|${QUOTED})*(?:\[(?:[^\]"'<]|${QUOTED}|${MISC}|<(?!!--|\?))*\]\s*)?>`;
-const PROLOG_RE = new RegExp(String.raw`^(?:[^<]|${MISC})*(?:${DOCTYPE})?`, "i");
-// A quote only opens a value directly after "="; elsewhere it is an ordinary character.
-const ATTRS = String.raw`(?:[^<>=]|=\s*${QUOTED}|=(?!\s*${QUOTED}))*`;
+const PROLOG_RE = new RegExp(String.raw`^[^<]*(?:(?:${MISC})[^<]*)*(?:${DOCTYPE})?`, "i");
+// A quote only opens a value directly after "="; an unquoted value runs to a space or ">".
+const ATTRS = String.raw`[^<>=]*(?:=(?:\s*${QUOTED}|(?!\s*${QUOTED})[^\s>]*(?![^\s>]))[^<>=]*)*`;
 const TOKEN_PATTERN =
   String.raw`<\s*(?:(\/)\s*)?([a-zA-Z_][a-zA-Z0-9_.:-]*)(?![a-zA-Z0-9_.:-])(${ATTRS})>|([^<]+)`;
 
