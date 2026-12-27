@@ -114,6 +114,77 @@ describe("svg-parser", () => {
     }), "#abc");
   });
 
+  it("keeps attributes and self-closing tags intact when a quoted value contains >", () => {
+    const doc = parseSvg(`<svg>
+      <rect aria-label="p95 > 200ms" fill="#ddd"/>
+      <line data-note='a > "b"' stroke="#111" />
+      <text aria-label="x > y / z" fill="#fff">Label</text>
+      <a href="#/"><title>Link</title></a>
+    </svg>`);
+
+    assert.deepEqual(
+      doc.root.children.map((node) => [node.tag, node.attrs, getTextContent(node)]),
+      [
+        ["rect", { "aria-label": "p95 > 200ms", fill: "#ddd" }, ""],
+        ["line", { "data-note": 'a > "b"', stroke: "#111" }, ""],
+        ["text", { "aria-label": "x > y / z", fill: "#fff" }, "Label"],
+        ["a", { href: "#/" }, "Link"],
+      ],
+    );
+  });
+
+  it("strips a DOCTYPE whose internal subset contains quoted markup", () => {
+    const doc = parseSvg(`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" [
+      <!-- don't pair this apostrophe -->
+      <!ENTITY mark "<rect width='9' fill='red'/>">
+      <!ENTITY note "]>">
+    ]>
+    <svg viewBox="0 0 200 100"><text>Label</text></svg>`);
+
+    assert.deepEqual(doc.allNodes.map((node) => node.tag), ["svg", "text"]);
+  });
+
+  it("keeps a tag whose unquoted attribute contains a stray quote", () => {
+    const doc = parseSvg(`<svg>
+      <text data-x=don't fill="#ffffff">One</text>
+      <text data-x=can't fill="#eeeeee" aria-label="a > b">Two</text>
+      <text data-x="5"" fill="#dddddd">Three</text>
+    </svg>`);
+
+    assert.deepEqual(
+      doc.root.children.map((node) => [node.tag, node.attrs["fill"], getTextContent(node)]),
+      [["text", "#ffffff", "One"], ["text", "#eeeeee", "Two"], ["text", "#dddddd", "Three"]],
+    );
+  });
+
+  it("ignores comment and instruction openers inside DOCTYPE entity values", () => {
+    for (const opener of ["<!--", "<?"]) {
+      const doc = parseSvg(
+        `<?xml version="1.0"?><!-- it's --><!DOCTYPE svg [<!ENTITY o "${opener}">]>` +
+          "<svg><!-- axis --><?note x?><rect/><line/></svg>",
+      );
+      assert.equal(doc.root.tag, "svg");
+      assert.deepEqual(doc.root.children.map((node) => node.tag), ["rect", "line"]);
+    }
+  });
+
+  it("parses unterminated tags and quotes without catastrophic backtracking", () => {
+    const size = 50_000;
+    for (const tail of [
+      `<text a="${"x".repeat(size)}`,
+      `<text ${'a="1" '.repeat(size / 6)}`,
+      `<text${" ".repeat(size)}`,
+      `<${" ".repeat(size)}`,
+      `<${"a".repeat(size)}`,
+      '<a b="'.repeat(size / 6),
+      `<text ${"a='1' = ".repeat(size / 8)}`,
+    ]) {
+      const start = performance.now();
+      parseSvg(`<svg>${tail}`);
+      assert.ok(performance.now() - start < 1000, `slow on ${tail.slice(0, 12)}`);
+    }
+  });
+
   it("throws on empty/non-SVG input", () => {
     assert.throws(() => parseSvg("plain text without tags"));
   });

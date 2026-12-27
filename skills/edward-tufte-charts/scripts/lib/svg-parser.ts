@@ -180,15 +180,27 @@ function parseAttributes(attrSource: string): Record<string, string> {
   return attrs;
 }
 
+// Quoted values may contain ">" and "[", so markup patterns must consume them whole.
+// Alternatives never overlap, which keeps failed matches from backtracking exponentially.
+const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
+const MISC = String.raw`<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>`;
+const DOCTYPE =
+  String.raw`<!DOCTYPE(?:[^<>"'[]|${QUOTED})*(?:\[(?:[^\]"'<]|${QUOTED}|${MISC}|<(?!!--|\?))*\]\s*)?>`;
+const PROLOG_RE = new RegExp(String.raw`^[^<]*(?:(?:${MISC})[^<]*)*(?:${DOCTYPE})?`, "i");
+// A quote only opens a value directly after "="; an unquoted value runs to a space or ">".
+const ATTRS = String.raw`[^<>=]*(?:=(?:\s*${QUOTED}|(?!\s*${QUOTED})[^\s>]*(?![^\s>]))[^<>=]*)*`;
+const TOKEN_PATTERN =
+  String.raw`<\s*(?:(\/)\s*)?([a-zA-Z_][a-zA-Z0-9_.:-]*)(?![a-zA-Z0-9_.:-])(${ATTRS})>|([^<]+)`;
+
 export function parseSvg(source: string): SvgDocument {
-  // Strip XML declaration, DOCTYPE, comments, and CDATA wrappers
+  // Strip the prolog (XML declaration, DOCTYPE), comments, and CDATA wrappers
   const cleaned = source
+    .replace(PROLOG_RE, "")
     .replace(/<\?[\s\S]*?\?>/g, "")
-    .replace(/<!DOCTYPE[\s\S]*?>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
 
-  const tokenRe = /<\s*(\/)?\s*([a-zA-Z_][a-zA-Z0-9_.:-]*)([^>]*?)(\/)?\s*>|([^<]+)/g;
+  const tokenRe = new RegExp(TOKEN_PATTERN, "g");
 
   let root: SvgNode | null = null;
   const stack: SvgNode[] = [];
@@ -198,7 +210,7 @@ export function parseSvg(source: string): SvgDocument {
 
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(cleaned)) !== null) {
-    const [, isClosing, rawTag, rawAttrs, isSelfClosing, textChunk] = match;
+    const [, isClosing, rawTag, rawAttrs, textChunk] = match;
 
     if (textChunk !== undefined) {
       const current = stack[stack.length - 1];
@@ -224,7 +236,7 @@ export function parseSvg(source: string): SvgDocument {
       continue;
     }
 
-    const attrs = parseAttributes(rawAttrs ?? "");
+    const attrs = parseAttributes(rawAttrs);
     const style = parseStyleString(attrs["style"]);
     const parent = stack[stack.length - 1] ?? null;
 
@@ -246,7 +258,7 @@ export function parseSvg(source: string): SvgDocument {
 
     allNodes.push(node);
 
-    if (!isSelfClosing) {
+    if (!rawAttrs.trimEnd().endsWith("/")) {
       stack.push(node);
     }
   }
