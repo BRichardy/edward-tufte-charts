@@ -36,6 +36,16 @@ describe("auditSvg", () => {
     assert.ok(report.dataInkRatio >= 90);
   });
 
+  it("detects invisible text whose label contains >", () => {
+    const report = auditSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300">
+      <rect width="600" height="300" fill="#ffffff"/>
+      <text x="10" y="20" font-size="12" aria-label="Latency > 200ms" fill="#ffffff">Hidden</text>
+    </svg>`, "hidden.svg");
+
+    assert.equal(report.passed, false);
+    assert.ok(report.findings.some((finding) => finding.code === "low-contrast"));
+  });
+
   it("detects truncated baselines (Lie Factor > 1.05) without metadata", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <rect width="500" height="300" fill="#FFFFFF"/>
