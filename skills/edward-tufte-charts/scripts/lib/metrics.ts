@@ -481,6 +481,37 @@ function detectLieFactor(
   };
 }
 
+function usesVisibleShadowFilter(
+  node: SvgNode,
+  doc: SvgDocument,
+  definedShadowFilters: Set<string>
+): boolean {
+  // A filter on a group also filters its rendered descendants. Walk the
+  // ancestors rather than treating filter as an inherited CSS property.
+  let usesShadow = false;
+  let visibility: string | undefined;
+  let cur: SvgNode | null = node;
+  while (cur) {
+    const display = getComputedProp(cur, "display", doc.cssRules);
+    const opacity = getComputedProp(cur, "opacity", doc.cssRules);
+    if (display === "none" || (opacity !== undefined && Number(opacity.replace(/%$/, "")) === 0)) {
+      return false;
+    }
+
+    // Visibility is inherited but a child may override its parent's value.
+    visibility ??= getComputedProp(cur, "visibility", doc.cssRules);
+    const filter = getComputedProp(cur, "filter", doc.cssRules);
+    if (filter) {
+      for (const ref of filter.matchAll(/url\(\s*(["']?)#([^"'()\s]+)\1\s*\)/gi)) {
+        if (definedShadowFilters.has(ref[2])) usesShadow = true;
+      }
+    }
+    cur = cur.parent;
+  }
+
+  return usesShadow && visibility !== "hidden" && visibility !== "collapse";
+}
+
 export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport {
   const doc = parseSvg(svgSource);
   const bg = detectBackground(doc);
@@ -551,20 +582,17 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
 
   for (const node of doc.allNodes) {
     if (hasAncestorTag(node, NON_RENDERED_ANCESTORS)) continue;
+    const isChartElement = [
+      "rect", "line", "polyline", "polygon", "path", "circle", "ellipse", "text",
+    ].includes(node.tag);
     if (
-      ![
-        "rect",
-        "line",
-        "polyline",
-        "polygon",
-        "path",
-        "circle",
-        "ellipse",
-        "text",
-      ].includes(node.tag)
+      !hasDropShadow &&
+      definedShadowFilters.size > 0 &&
+      (isChartElement || ["image", "use", "tspan", "foreignobject"].includes(node.tag))
     ) {
-      continue;
+      hasDropShadow = usesVisibleShadowFilter(node, doc, definedShadowFilters);
     }
+    if (!isChartElement) continue;
 
     renderedElements++;
     const desc = getAncestorDescriptor(node);
@@ -579,12 +607,6 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
 
     const fillColor = parseColor(fillRaw);
     const strokeColor = parseColor(strokeRaw);
-    const filterAttr = getComputedProp(node, "filter", doc.cssRules);
-
-    if (filterAttr && filterAttr.startsWith("url(")) {
-      hasDropShadow = true;
-    }
-
     if (
       fillRaw &&
       fillRaw.startsWith("url(#") &&
@@ -798,11 +820,6 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         lowContrastWarnings++;
       }
     }
-  }
-
-  // Also flag shadow filters if defined even if applied via style
-  if (definedShadowFilters.size > 0 && !hasDropShadow) {
-    hasDropShadow = true;
   }
 
   // Text overlap check
