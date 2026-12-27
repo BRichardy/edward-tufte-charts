@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" width="680" height="420">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" width="680" height="420" role="img" aria-labelledby="latency-comparison-title" aria-describedby="latency-comparison-desc">
+  <title id="latency-comparison-title">P95 API latency by service, January to June 2026</title>
+  <desc id="latency-comparison-desc">Search latency rose 107% to 342 ms. June latency was 192 ms for Webhooks, 134 ms for Billing and 120 ms for Auth.</desc>
   <style>
     .title { font-family: Georgia, 'Times New Roman', serif; font-size: 18px; font-weight: 700; fill: #1C1917; }
     .subtitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 12px; fill: #57534E; }

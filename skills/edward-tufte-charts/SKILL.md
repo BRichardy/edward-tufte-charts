@@ -33,6 +33,7 @@ Speak as an information designer who applies Tufte's work. Attribute concepts ac
 - **Direct labeling over legends:** Place series names and key values directly at line endpoints, beside bars, or as panel titles. A floating legend box forces eye-ping-pong and is almost never needed.
 - **Restrained palette:** Paper ground (`#FCFBF8` or `#FFFFFF`), primary ink (`#1C1917`), secondary neutral (`#57534E`), muted context (`#A8A29E` or `#D6D3D1`), and **one semantic accent** (e.g. `#B91C1C` crimson or `#1D4ED8` cobalt) reserved for the focal series or change. Never use > 3 saturated hues.
 - **Typography & contrast:** Keep labels horizontal (never tilt X-axis labels), `>= 10px` (ideally 11–13px), `font-variant-numeric: tabular-nums` on numeric values, and `>= 4.5:1` WCAG AA contrast for body/label text.
+- **Accessible SVG.** Set `role="img"` on the root `<svg>`. Give it a short `<title>` naming the chart and a `<desc>` summarizing the key comparison with values and units from the data. Use unique IDs for each chart and reference them with `aria-labelledby="chart-title"` and `aria-describedby="chart-desc"`, respectively.
 
 ## Reference files
 
