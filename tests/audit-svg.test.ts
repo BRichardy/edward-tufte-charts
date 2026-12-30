@@ -130,6 +130,22 @@ describe("auditSvg", () => {
     assert.ok(report.findings.some((f) => f.code === "text-overlap"));
   });
 
+  it("keeps the first span's position when direct text follows it", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="10" y="20"><tspan x="200" y="200">Q4</tspan> revenue</text>
+      <text x="200" y="200">Target</text>
+    </svg>`;
+    assert.ok(auditSvg(svg).findings.some((f) => f.code === "text-overlap"));
+  });
+
+  it("inherits parent coordinates for empty or whitespace-only span attributes", () => {
+    const svg = `<svg viewBox="0 0 500 300">
+      <text x="120" y="90"><tspan x="" y="  ">First label</tspan></text>
+      <text x="120" y="90">Second label</text>
+    </svg>`;
+    assert.ok(auditSvg(svg).findings.some((f) => f.code === "text-overlap"));
+  });
+
   it("does not use later tspan coordinates to move leading text", () => {
     const svg = `<svg viewBox="0 0 500 300">
       <text x="20" y="40" font-size="12">First <tspan x="200" y="200">label</tspan></text>

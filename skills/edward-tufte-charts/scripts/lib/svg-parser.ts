@@ -3,6 +3,8 @@ export interface SvgNode {
   attrs: Record<string, string>;
   style: Record<string, string>;
   text: string;
+  // Number of children before the first nonblank direct text, if any.
+  firstTextIndex?: number;
   children: SvgNode[];
   parent: SvgNode | null;
   depth: number;
@@ -203,7 +205,11 @@ export function parseSvg(source: string): SvgDocument {
     if (textChunk !== undefined) {
       const current = stack[stack.length - 1];
       if (current) {
-        current.text += decodeEntities(textChunk);
+        const decoded = decodeEntities(textChunk);
+        if (current.firstTextIndex === undefined && decoded.trim()) {
+          current.firstTextIndex = current.children.length;
+        }
+        current.text += decoded;
       }
       continue;
     }

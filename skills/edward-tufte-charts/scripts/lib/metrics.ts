@@ -177,11 +177,13 @@ function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
   // A tspan can override either coordinate of the parent's initial text position.
   // Keep the one-box approximation anchored at the first nonempty span, not later runs.
   let start = node;
-  while (!start.text.trim()) {
-    const child = start.children.find((candidate) => getTextContent(candidate));
+  while (start.children.length) {
+    const child = start.children
+      .slice(0, start.firstTextIndex)
+      .find((candidate) => getTextContent(candidate));
     if (!child || child.tag !== "tspan") break;
-    xAttr = child.attrs["x"] ?? xAttr;
-    yAttr = child.attrs["y"] ?? yAttr;
+    if (child.attrs["x"]?.trim()) xAttr = child.attrs["x"];
+    if (child.attrs["y"]?.trim()) yAttr = child.attrs["y"];
     start = child;
   }
   const x = parseNumber(xAttr, 0) + tf.tx;
