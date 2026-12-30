@@ -122,6 +122,7 @@ node skills/edward-tufte-charts/scripts/compare-svg.ts before.svg after.svg
 - **Lie Factor and baseline integrity** detect truncated bar-chart baselines automatically from bar heights and axis ticks (or `data-value` / `data-baseline` attributes) and flag a Lie Factor above `1.05`.
 - **Chartjunk** catches 4-sided box borders, heavy gridlines, drop shadows or blur filters, gradient data fills, floating legend boxes, pie/donut slices, and rainbow palettes with more than 3 saturated hues.
 - **Typography and contrast** flag rotated labels, font sizes under `10px`, missing `tabular-nums` on numeric labels, overlapping text boxes, and WCAG 2.1 contrast failures against the canvas.
+- **Data contrast** warns if none of the recognized visible data fills or strokes reach 3:1 contrast against the canvas. Muted context alongside a stronger main series is fine. This is a conservative SVG heuristic, not full WCAG certification; unresolved paints such as gradients are not treated as known low-contrast colors.
 
 ## Development
 

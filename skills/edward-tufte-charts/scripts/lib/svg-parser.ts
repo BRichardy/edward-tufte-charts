@@ -489,14 +489,21 @@ export function getComputedProp(
 export function getEffectiveOpacity(
   node: SvgNode,
   cssRules: Record<string, Record<string, string>>,
-  kind: "fill" | "stroke" | "both" = "both"
+  kind: "fill" | "stroke" | "both" = "both",
+  includePercentages = false
 ): number {
+  // Data contrast can use SVG percentage opacity without changing
+  // the historical numeric-only opacity behavior of other metrics.
+  const parseOpacity = (value: string): number =>
+    includePercentages && value.trim().endsWith("%")
+      ? Number(value.trim().slice(0, -1)) / 100
+      : Number(value);
   let op = 1;
   let cur: SvgNode | null = node;
   while (cur) {
     const ownOp = getOwnStyleProp(cur, "opacity", cssRules);
     if (ownOp !== undefined) {
-      const n = Number(ownOp);
+      const n = parseOpacity(ownOp);
       if (Number.isFinite(n)) op *= Math.max(0, Math.min(1, n));
     }
     cur = cur.parent;
@@ -505,14 +512,14 @@ export function getEffectiveOpacity(
   if (kind === "fill" || kind === "both") {
     const fo = getComputedProp(node, "fill-opacity", cssRules);
     if (fo !== undefined) {
-      const n = Number(fo);
+      const n = parseOpacity(fo);
       if (Number.isFinite(n)) op *= Math.max(0, Math.min(1, n));
     }
   }
   if (kind === "stroke" || kind === "both") {
     const so = getComputedProp(node, "stroke-opacity", cssRules);
     if (so !== undefined) {
-      const n = Number(so);
+      const n = parseOpacity(so);
       if (Number.isFinite(n)) op *= Math.max(0, Math.min(1, n));
     }
   }
