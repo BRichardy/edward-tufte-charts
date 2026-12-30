@@ -78,8 +78,25 @@ const NON_RENDERED_ANCESTORS = new Set([
 ]);
 
 const WHITE: RgbColor = { r: 255, g: 255, b: 255, a: 1 };
+const DATA_ROLE = /\b(data|series|bars|lines|points|slope|direct-label|callout|sparkline|annotation)\b/;
+const CHROME_ROLE = /\b(legend|grid|gridline|chart-box|frame|chrome|shadow|axis|ticks|decoration|background)\b/;
 
-function detectBackground(doc: SvgDocument): RgbColor {
+function isMarkedData(desc: string): boolean {
+  return DATA_ROLE.test(desc) && !CHROME_ROLE.test(desc);
+}
+
+function isVisibleDataGeometry(node: SvgNode, doc: SvgDocument): boolean {
+  // Visibility is inherited and can be overridden by a descendant.
+  // A display:none ancestor, however, removes its entire subtree.
+  const visibility = getComputedProp(node, "visibility", doc.cssRules)?.trim().toLowerCase();
+  if (visibility === "hidden" || visibility === "collapse") return false;
+  for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
+    if (getComputedProp(cur, "display", doc.cssRules)?.trim().toLowerCase() === "none") return false;
+  }
+  return true;
+}
+
+function detectBackground(doc: SvgDocument, visibleOnly = false): RgbColor {
   const svgBg = parseColor(doc.root.style["background"] ?? doc.root.style["background-color"]);
   if (svgBg) return blendOver(svgBg, WHITE);
 
@@ -88,14 +105,21 @@ function detectBackground(doc: SvgDocument): RgbColor {
 
   for (const node of doc.allNodes) {
     if (node.tag !== "rect" || hasAncestorTag(node, NON_RENDERED_ANCESTORS)) continue;
+    if (visibleOnly && (
+      !isVisibleDataGeometry(node, doc) || isMarkedData(getAncestorDescriptor(node))
+    )) continue;
     const w = parseNumber(node.attrs["width"], 0);
     const h = parseNumber(node.attrs["height"], 0);
     const isPercentFull =
       node.attrs["width"] === "100%" && node.attrs["height"] === "100%";
     if (isPercentFull || (w >= vw * 0.9 && h >= vh * 0.9)) {
-      const fill = parseColor(getComputedProp(node, "fill", doc.cssRules));
+      const fillRaw = getComputedProp(node, "fill", doc.cssRules);
+      const fill = visibleOnly && fillRaw === undefined
+        ? { r: 0, g: 0, b: 0, a: 1 }
+        : parseColor(fillRaw);
       if (fill) {
-        const op = getEffectiveOpacity(node, doc.cssRules, "fill");
+        const op = getEffectiveOpacity(node, doc.cssRules, "fill", visibleOnly);
+        if (visibleOnly && fill.a * op <= 0) continue;
         return blendOver({ ...fill, a: fill.a * op }, WHITE);
       }
     }
@@ -130,6 +154,58 @@ function approximatePolylineLength(pointsRaw: string): number {
     total += Math.hypot(nums[i] - nums[i - 2], nums[i + 1] - nums[i - 1]);
   }
   return total;
+}
+
+function pointsCanEncloseArea(coordinates: number[]): boolean {
+  // A straight polyline (even with more than two points) has no fill.
+  // Non-collinear vertices can enclose an area when SVG closes the fill.
+  const [x0, y0] = coordinates;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 2; i + 1 < coordinates.length; i += 2) {
+    const x = coordinates[i] - x0;
+    const y = coordinates[i + 1] - y0;
+    if (dx === 0 && dy === 0) {
+      dx = x;
+      dy = y;
+    } else if (dx * y !== dy * x) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function linearPathCoordinates(d: string): number[] | null {
+  // Recognize one straight-line subpath (absolute or relative M/L/H/V).
+  // Curves and multiple subpaths stay outside this area approximation.
+  const tokens = d.match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?|[^\s,]/g) ?? [];
+  let command = tokens[0];
+  if (command !== "M" && command !== "m") return null;
+  const points: number[] = [];
+  let x = 0;
+  let y = 0;
+  let i = 1;
+  while (i < tokens.length) {
+    if (/^[a-zA-Z]$/.test(tokens[i])) {
+      command = tokens[i++];
+      if (/^[Zz]$/.test(command)) return i === tokens.length ? points : null;
+      if (!/^[LlHhVv]$/.test(command)) return null;
+    }
+    const upper: string = command.toUpperCase();
+    const relative: boolean = command !== upper;
+    if (upper !== "V") {
+      const nextX = Number(tokens[i++]);
+      x = relative ? x + nextX : nextX;
+    }
+    if (upper !== "H") {
+      const nextY = Number(tokens[i++]);
+      y = relative ? y + nextY : nextY;
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    points.push(x, y);
+    if (upper === "M") command = relative ? "l" : "L";
+  }
+  return points;
 }
 
 function parseNumericLabel(text: string): number | null {
@@ -508,6 +584,29 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
   let lowContrastWarnings = 0;
   let minTextContrast: number | null = null;
 
+  // Keep this separate from dataColors: hue counting uses raw colors,
+  // while visibility depends on the effective alpha against the canvas.
+  const dataBackground = detectBackground(doc, true);
+  let maxDataContrast: number | null = null;
+  const rootBackground = doc.root.style["background"] ?? doc.root.style["background-color"];
+  let unresolvedDataPaint = Boolean(
+    rootBackground && !parseColor(rootBackground) &&
+    !/^(none|transparent)$/i.test(rootBackground.trim())
+  );
+  function recordDataPaint(raw: string | undefined, color: RgbColor | null, opacity: number) {
+    if (opacity <= 0) return;
+    if (!color) {
+      // A paint server or unsupported color may supply a strong tone.
+      // Do not infer poor contrast when the audit cannot resolve it.
+      if (raw && !/^(none|transparent)$/i.test(raw.trim())) unresolvedDataPaint = true;
+      return;
+    }
+    const alpha = color.a * opacity;
+    if (alpha <= 0) return;
+    const ratio = contrastRatio({ ...color, a: alpha }, dataBackground);
+    maxDataContrast = Math.max(maxDataContrast ?? 0, ratio);
+  }
+
   // Check <defs> for filters / gradients
   const definedGradients = new Map<string, RgbColor[]>();
   const definedShadowFilters = new Set<string>();
@@ -601,12 +700,28 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
     }
 
     // Determine explicit role
-    const explicitData = /\b(data|series|bars|lines|points|slope|direct-label|callout|sparkline|annotation)\b/.test(
-      desc
-    );
-    const explicitChrome = /\b(legend|grid|gridline|chart-box|frame|chrome|shadow|axis|ticks|decoration|background)\b/.test(
-      desc
-    );
+    const explicitData = DATA_ROLE.test(desc);
+    const explicitChrome = CHROME_ROLE.test(desc);
+
+    function recordGeometryContrast(includeFill: boolean) {
+      if (!isVisibleDataGeometry(node, doc)) return;
+      if (includeFill) {
+        // Omitted fill on a filled shape is black in SVG; "none",
+        // transparency and unresolved paints are not the default fill.
+        recordDataPaint(
+          fillRaw,
+          fillRaw === undefined ? { r: 0, g: 0, b: 0, a: 1 } : fillColor,
+          getEffectiveOpacity(node, doc.cssRules, "fill", true)
+        );
+      }
+      if (strokeWidth > 0) {
+        recordDataPaint(
+          strokeRaw,
+          strokeColor,
+          getEffectiveOpacity(node, doc.cssRules, "stroke", true)
+        );
+      }
+    }
 
     if (node.tag === "rect") {
       const w = parseNumber(node.attrs["width"], 0);
@@ -616,6 +731,16 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         (w >= vw * 0.9 && h >= vh * 0.9);
 
       if (isFullCanvas) {
+        // Explicitly marked large data bars are not the contrast canvas.
+        // Keep the existing ink/background heuristic below unchanged.
+        if (explicitData && !explicitChrome) {
+          if (w > 0 && h > 0) recordGeometryContrast(true);
+        } else if (fillRaw && !fillColor && !/^(none|transparent)$/i.test(fillRaw.trim()) &&
+            getEffectiveOpacity(node, doc.cssRules, "fill", true) > 0 &&
+            isVisibleDataGeometry(node, doc)) {
+          // An unresolved canvas paint also prevents a reliable comparison.
+          unresolvedDataPaint = true;
+        }
         // Paper canvas is not ink unless stroked or heavily tinted
         if (strokeColor && strokeWidth > 0 && strokeOp > 0.1) {
           nonDataInkUnits += (2 * (w + h) * strokeWidth * strokeOp) / 20;
@@ -644,6 +769,11 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
             nonDataInkUnits += Math.sqrt(w * h) * 0.6;
           }
         }
+        // An explicitly marked large bar can be data for contrast
+        // even though the older ink heuristic treats it as a frame.
+        if (explicitData && !explicitChrome && w > 0 && h > 0) {
+          recordGeometryContrast(true);
+        }
         continue;
       }
 
@@ -658,6 +788,7 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
       } else {
         dataInkUnits += inkWeight;
         if (fillColor) dataColors.push(fillColor);
+        if (w > 0 && h > 0) recordGeometryContrast(true);
       }
       continue;
     }
@@ -701,12 +832,14 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
       } else {
         dataInkUnits += Math.max(4, inkWeight * 1.4);
         if (strokeColor) dataColors.push(strokeColor);
+        if (len > 0) recordGeometryContrast(false);
       }
       continue;
     }
 
     if (node.tag === "polyline" || node.tag === "polygon") {
-      const len = approximatePolylineLength(node.attrs["points"] ?? "");
+      const points = node.attrs["points"] ?? "";
+      const len = approximatePolylineLength(points);
       const inkWeight = (len * Math.max(1, strokeWidth) * Math.max(fillOp, strokeOp)) / 8;
       if (explicitChrome && !explicitData) {
         nonDataInkUnits += inkWeight;
@@ -714,6 +847,10 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         dataInkUnits += Math.max(8, inkWeight);
         if (strokeColor) dataColors.push(strokeColor);
         if (fillColor) dataColors.push(fillColor);
+        const coordinates = points.match(/[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/g)?.map(Number) ?? [];
+        if (len > 0 && coordinates.length >= 4) {
+          recordGeometryContrast(pointsCanEncloseArea(coordinates));
+        }
       }
       continue;
     }
@@ -732,6 +869,24 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         dataInkUnits += Math.max(8, inkWeight);
         if (strokeColor) dataColors.push(strokeColor);
         if (fillColor) dataColors.push(fillColor);
+        const linearPoints = linearPathCoordinates(d);
+        if (linearPoints !== null) {
+          if (linearPoints.length >= 4 && linearPoints.some(
+            (coordinate, index) => coordinate !== linearPoints[index % 2]
+          )) {
+            recordGeometryContrast(pointsCanEncloseArea(linearPoints));
+          }
+        } else {
+          const segments = d.match(/[lLhHvVcCsSqQtTaA]/g) ?? [];
+          const coordinates = d.match(/[-+]?\d*\.?\d+/g) ?? [];
+          if (segments.length || coordinates.length >= 4) {
+            // Curves or more complex paths may enclose a filled area;
+            // this heuristic does not try to resolve their geometry.
+            const mayFill = /[zZcCsSqQtTaA]/.test(d) ||
+              segments.length > 1 || coordinates.length >= 6;
+            recordGeometryContrast(mayFill);
+          }
+        }
       }
       continue;
     }
@@ -745,6 +900,11 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         dataInkUnits += inkWeight;
         if (fillColor) dataColors.push(fillColor);
         if (strokeColor) dataColors.push(strokeColor);
+        if (node.tag === "circle"
+          ? parseNumber(node.attrs["r"], 0) > 0
+          : parseNumber(node.attrs["rx"], 0) > 0 && parseNumber(node.attrs["ry"], 0) > 0) {
+          recordGeometryContrast(true);
+        }
       }
       continue;
     }
@@ -976,6 +1136,17 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
       message: `Found ${lowContrastWarnings} small text element(s) below 4.5:1 WCAG AA contrast (min ${minTextContrast}:1).`,
       suggestion:
         "Use darker neutral ink (e.g. #57534E or #1C1917 on #FCFBF8) for small labels.",
+    });
+  }
+
+  if (maxDataContrast !== null && maxDataContrast < 3 && !unresolvedDataPaint) {
+    findings.push({
+      code: "low-data-contrast",
+      severity: "warn",
+      category: "contrast",
+      message: "No visible data color reaches 3:1 contrast against the canvas.",
+      suggestion:
+        "Use a higher-contrast color for the main series. Muted gray context is fine alongside it.",
     });
   }
 
