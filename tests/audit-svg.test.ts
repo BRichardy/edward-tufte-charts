@@ -156,6 +156,70 @@ describe("auditSvg", () => {
     assert.equal(contrastOnBar("#FFFFFF", px).stats.minTextContrast, 10.36);
   });
 
+  it("does not measure a label against a rect hidden by a shape it cannot resolve", () => {
+    const dark = '<rect x="50" y="50" width="60" height="150" fill="#1E3A8A"/>';
+    const covers = [
+      '<circle cx="80" cy="96" r="20" fill="#FFFFFF"/>',
+      '<ellipse cx="80" cy="96" rx="20" ry="10" fill="#FFFFFF"/>',
+      '<path d="M60 80H100V120H60Z" fill="#FFFFFF"/>',
+      '<path d="M60 80L100 80Q105 100 100 120L60 120Z" fill="#FFFFFF"/>',
+      '<path d="M60 80h40a5 5 0 0 1 5 5v35h-45z" fill="#FFFFFF"/>',
+      '<polygon points="60,80 100,80 100,120 60,120" fill="#FFFFFF"/>',
+      '<rect x="60" y="80" width="40" height="40" fill="url(#light)"/>',
+      '<rect x="60" y="80" width="40" height="40" fill="lavender"/>',
+      '<rect x="30" y="40" width="20" height="20" transform="scale(2)" fill="#FFFFFF"/>',
+      '<g clip-path="url(#clip)"><rect x="60" y="80" width="40" height="40" fill="#FFFFFF"/></g>',
+      '<g mask="url(#mask)"><rect x="60" y="80" width="40" height="40" fill="#FFFFFF"/></g>',
+      '<svg x="60" y="80"><rect width="40" height="40" fill="#FFFFFF"/></svg>',
+      '<svg x="60" y="80" width="40" height="40"><rect width="100%" height="100%" fill="#FFFFFF"/></svg>',
+      '<rect x="-20" y="-10" width="400" height="300" fill="#FFFFFF"/>',
+    ];
+    for (const cover of covers) {
+      const report = contrastOnBar("#1C1917", dark + cover);
+      assert.ok(!report.findings.some((f) => f.category === "contrast"), cover);
+      // An opaque rect on top is known again.
+      assert.equal(contrastOnBar("#FFFFFF", cover + dark).stats.minTextContrast, 10.36, cover);
+    }
+
+    const clear = [
+      '<circle cx="300" cy="96" r="20" fill="#FFFFFF"/>',
+      '<polygon points="200,80 240,80 240,120" fill="#FFFFFF"/>',
+      '<path d="M200 80L240 80L240 120Z" fill="#FFFFFF"/>',
+      '<path d="M0 80h400v40h-400z" fill="none" stroke="#FFFFFF"/>',
+      '<circle cx="80" cy="96" r="20" fill="#FFFFFF" fill-opacity="0"/>',
+      '<circle cx="80" cy="96" r="20" fill="#FFFFFF" visibility="hidden"/>',
+      '<rect width="400" height="300" fill="none"/>',
+    ];
+    for (const shape of clear) {
+      assert.equal(contrastOnBar("#FFFFFF", dark + shape).stats.minTextContrast, 10.36, shape);
+    }
+  });
+
+  it("uses the canvas for labels whose position cannot be resolved", () => {
+    const label = '<text x="80" y="100" text-anchor="middle" fill="#1C1917">42%</text>';
+    const labels = [
+      `<g transform="scale(3)">${label}</g>`,
+      `<svg x="200">${label}</svg>`,
+      '<text x="80%" y="100" text-anchor="middle" fill="#1C1917">42%</text>',
+    ];
+    for (const text of labels) {
+      const report = auditSvg(`<svg viewBox="0 0 400 300">
+        <rect x="50" y="50" width="60" height="150" fill="#1E3A8A"/>${text}
+      </svg>`);
+      assert.ok(!report.findings.some((f) => f.category === "contrast"), text);
+    }
+  });
+
+  it("blends a translucent bar once over a translucent canvas", () => {
+    const canvas = (size: string) => auditSvg(`<svg viewBox="0 0 400 300">
+      <rect ${size} fill="#000000" fill-opacity="0.5"/>
+      <rect x="50" y="50" width="60" height="150" fill="#000000" fill-opacity="0.5"/>
+      <text x="80" y="100" text-anchor="middle" fill="#FFFFFF">42%</text>
+    </svg>`).stats.minTextContrast;
+    assert.equal(canvas('width="400" height="300"'), 10.37);
+    assert.equal(canvas('width="100%" height="100%"'), 10.37);
+  });
+
   it("detects chartjunk: drop shadows, pie slices, text overlap, and rotated labels", () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300">
       <defs>
