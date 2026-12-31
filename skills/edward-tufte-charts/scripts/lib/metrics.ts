@@ -78,6 +78,7 @@ const NON_RENDERED_ANCESTORS = new Set([
 ]);
 
 const WHITE: RgbColor = { r: 255, g: 255, b: 255, a: 1 };
+const BLACK: RgbColor = { r: 0, g: 0, b: 0, a: 1 };
 
 function detectBackground(doc: SvgDocument): RgbColor {
   const svgBg = parseColor(doc.root.style["background"] ?? doc.root.style["background-color"]);
@@ -206,6 +207,15 @@ function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
   };
 }
 
+/** The audit's coordinates only account for translations. */
+function hasUnsupportedTransform(node: SvgNode, doc: SvgDocument): boolean {
+  const transform = getComputedProp(node, "transform", doc.cssRules);
+  return Boolean(transform && (
+    transform !== node.attrs["transform"] ||
+    transform.replace(/translate\(\s*[-+]?\d*\.?\d+(?:[\s,]+[-+]?\d*\.?\d+)?\s*\)|[\s,]/gi, "")
+  ));
+}
+
 function pathBarBounds(
   node: SvgNode,
   doc: SvgDocument,
@@ -221,12 +231,7 @@ function pathBarBounds(
   let bottom = top + bounds.height;
   for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
     if (getComputedProp(cur, "display", doc.cssRules) === "none") return null;
-    // The audit's coordinates only account for translations.
-    const transform = getComputedProp(cur, "transform", doc.cssRules);
-    if (transform && (
-      transform !== cur.attrs["transform"] ||
-      transform.replace(/translate\(\s*[-+]?\d*\.?\d+(?:[\s,]+[-+]?\d*\.?\d+)?\s*\)|[\s,]/gi, "")
-    )) return null;
+    if (hasUnsupportedTransform(cur, doc)) return null;
 
     const clipRef = getComputedProp(cur, "clip-path", doc.cssRules);
     if (!clipRef || clipRef === "none") continue;
@@ -481,6 +486,106 @@ function detectLieFactor(
   };
 }
 
+interface PaintedShape {
+  /** Area that contains the shape, or null when it could be anywhere. */
+  box: ViewBox | null;
+  /** Null when the painted color is not known. */
+  fill: RgbColor | null;
+}
+
+function getPointBounds(raw: string): ViewBox | null {
+  const nums = raw.match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g)?.map(Number) ?? [];
+  if (nums.length < 2) return null;
+  const xs = nums.filter((_, i) => i % 2 === 0);
+  const ys = nums.filter((_, i) => i % 2 === 1);
+  const x = xs.reduce((a, b) => Math.min(a, b));
+  const y = ys.reduce((a, b) => Math.min(a, b));
+  return {
+    x,
+    y,
+    width: xs.reduce((a, b) => Math.max(a, b)) - x,
+    height: ys.reduce((a, b) => Math.max(a, b)) - y,
+  };
+}
+
+/** Bounds before transforms, or null for paths that would need a full path parser. */
+function getShapeBounds(node: SvgNode): ViewBox | null {
+  const num = (attr: string) => parseNumber(node.attrs[attr], 0);
+  if (node.tag === "rect") {
+    return { x: num("x"), y: num("y"), width: num("width"), height: num("height") };
+  }
+  if (node.tag === "circle" || node.tag === "ellipse") {
+    const rx = num(node.tag === "circle" ? "r" : "rx");
+    const ry = num(node.tag === "circle" ? "r" : "ry");
+    return { x: num("cx") - rx, y: num("cy") - ry, width: 2 * rx, height: 2 * ry };
+  }
+  if (node.tag === "path") {
+    const d = node.attrs["d"] ?? "";
+    // The points of these commands, control points included, enclose the curve.
+    return /^[MLCQZz\d\s.,eE+-]*$/.test(d) ? getPointBounds(d) : parseRectangularPath(d);
+  }
+  return getPointBounds(node.attrs["points"] ?? "");
+}
+
+/** Whether translations alone place the node in the audit's coordinates. */
+function hasResolvedPosition(node: SvgNode, doc: SvgDocument): boolean {
+  const lengths = ["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry"];
+  if (lengths.some((attr) => node.attrs[attr]?.trim().endsWith("%"))) return false;
+  for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
+    if (hasUnsupportedTransform(cur, doc) || (cur.tag === "svg" && cur !== doc.root)) return false;
+  }
+  return true;
+}
+
+/** Returns null when the shape does not paint a fill. */
+function getPaintedShape(node: SvgNode, doc: SvgDocument): PaintedShape | null {
+  const fillRaw = getComputedProp(node, "fill", doc.cssRules);
+  if (/^\s*(?:none|transparent)\s*$/i.test(fillRaw ?? "")) return null;
+  const visibility = getComputedProp(node, "visibility", doc.cssRules);
+  if (visibility === "hidden" || visibility === "collapse") return null;
+  let clipped = false;
+  for (let cur: SvgNode | null = node; cur; cur = cur.parent) {
+    if (getComputedProp(cur, "display", doc.cssRules) === "none") return null;
+    clipped ||= ["clip-path", "mask"].some(
+      (prop) => (getComputedProp(cur, prop, doc.cssRules) ?? "none") !== "none"
+    );
+  }
+
+  // SVG shapes without a fill property are black.
+  const color = fillRaw === undefined ? BLACK : parseColor(fillRaw);
+  const alpha = (color?.a ?? 1) * getEffectiveOpacity(node, doc.cssRules, "fill");
+  if (alpha === 0) return null;
+
+  const bounds = hasResolvedPosition(node, doc) ? getShapeBounds(node) : null;
+  const tf = getAccumulatedTransform(node);
+  return {
+    box: bounds && { ...bounds, x: bounds.x + tf.tx, y: bounds.y + tf.ty },
+    fill: color && node.tag === "rect" && !clipped ? { ...color, a: alpha } : null,
+  };
+}
+
+/** Color behind the center of a label, given the shapes painted before it. */
+function getTextBackground(
+  tb: TextBox,
+  shapes: PaintedShape[],
+  canvas: RgbColor,
+  doc: SvgDocument
+): RgbColor {
+  if (!hasResolvedPosition(tb.node, doc)) return canvas;
+  const cx = tb.x + tb.width / 2;
+  const cy = tb.y + tb.height / 2;
+  let color: RgbColor | null = canvas;
+  for (const { box, fill } of shapes) {
+    if (box && (cx < box.x || cx > box.x + box.width || cy < box.y || cy > box.y + box.height)) {
+      continue;
+    }
+    // Only an opaque rect hides a shape whose color or position is not known.
+    if (!box || !fill) color = null;
+    else if (color || fill.a === 1) color = blendOver(fill, color ?? canvas);
+  }
+  return color ?? canvas;
+}
+
 export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport {
   const doc = parseSvg(svgSource);
   const bg = detectBackground(doc);
@@ -490,6 +595,7 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
   const findings: AuditFinding[] = [];
   const dataColors: RgbColor[] = [];
   const textBoxes: TextBox[] = [];
+  const paintedShapes: PaintedShape[] = [];
 
   let dataInkUnits = 0;
   let nonDataInkUnits = 0;
@@ -608,6 +714,9 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
       desc
     );
 
+    const painted = node.tag === "text" || node.tag === "line" ? null : getPaintedShape(node, doc);
+    if (painted) paintedShapes.push(painted);
+
     if (node.tag === "rect") {
       const w = parseNumber(node.attrs["width"], 0);
       const h = parseNumber(node.attrs["height"], 0);
@@ -616,6 +725,8 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         (w >= vw * 0.9 && h >= vh * 0.9);
 
       if (isFullCanvas) {
+        // The first one is the canvas itself.
+        if (paintedShapes[0] === painted) paintedShapes.length = 0;
         // Paper canvas is not ink unless stroked or heavily tinted
         if (strokeColor && strokeWidth > 0 && strokeOp > 0.1) {
           nonDataInkUnits += (2 * (w + h) * strokeWidth * strokeOp) / 20;
@@ -785,9 +896,10 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
         }
       }
 
-      // Contrast check for text against canvas background
+      // Contrast check for text against the bar or canvas behind it
       const effectiveFill = fillColor ?? { r: 0, g: 0, b: 0, a: 1 };
-      const cr = contrastRatio({ ...effectiveFill, a: effectiveFill.a * fillOp }, bg);
+      const textBg = getTextBackground(tb, paintedShapes, bg, doc);
+      const cr = contrastRatio({ ...effectiveFill, a: effectiveFill.a * fillOp }, textBg);
       if (minTextContrast === null || cr < minTextContrast) {
         minTextContrast = Number(cr.toFixed(2));
       }
@@ -966,7 +1078,7 @@ export function auditSvg(svgSource: string, filename = "<inline>"): AuditReport 
       category: "contrast",
       message: `Found ${lowContrastErrors} text element(s) below 3.0:1 contrast (min ${minTextContrast}:1).`,
       suggestion:
-        "Darken text ink or lighten the canvas so body/label text achieves at least 4.5:1 WCAG contrast.",
+        "Increase the contrast between text and the bar or canvas behind it so body/label text achieves at least 4.5:1 WCAG contrast.",
     });
   } else if (lowContrastWarnings > 0) {
     findings.push({
