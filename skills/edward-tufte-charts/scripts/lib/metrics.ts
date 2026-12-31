@@ -172,8 +172,22 @@ function getTextBox(node: SvgNode, doc: SvgDocument): TextBox | null {
   const text = getTextContent(node);
   if (!text) return null;
   const tf = getAccumulatedTransform(node);
-  const x = parseNumber(node.attrs["x"], 0) + tf.tx;
-  const y = parseNumber(node.attrs["y"], 0) + tf.ty;
+  let xAttr = node.attrs["x"];
+  let yAttr = node.attrs["y"];
+  // A tspan can override either coordinate of the parent's initial text position.
+  // Keep the one-box approximation anchored at the first nonempty span, not later runs.
+  let start = node;
+  while (start.children.length) {
+    const child = start.children
+      .slice(0, start.firstTextIndex)
+      .find((candidate) => getTextContent(candidate));
+    if (!child || child.tag !== "tspan") break;
+    if (child.attrs["x"]?.trim()) xAttr = child.attrs["x"];
+    if (child.attrs["y"]?.trim()) yAttr = child.attrs["y"];
+    start = child;
+  }
+  const x = parseNumber(xAttr, 0) + tf.tx;
+  const y = parseNumber(yAttr, 0) + tf.ty;
   const fontSize = parseNumber(
     getComputedProp(node, "font-size", doc.cssRules),
     12
